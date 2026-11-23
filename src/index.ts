@@ -18,6 +18,30 @@ function isBlockedAircraftRegistration(registration: unknown): boolean {
   return /^B-\d{5}$/i.test(String(registration ?? '').trim())
 }
 
+/**
+ * 注册号格式：ICAO 国籍标志（1~3 位字母/数字）+ 可选连字符 + 机身编号（1~6 位字母/数字）。
+ *
+ * 国籍标志并不总是 1 位：A6-（阿联酋）、P2-（巴布亚新几内亚）、9V-（新加坡）、
+ * VH-（澳大利亚）、RA-（俄罗斯）、A4O-（阿曼）都是常见写法；N12345、JA8088、
+ * HL7612 则不带连字符。旧正则 ^[A-Za-z]-?[A-Za-z0-9]+$ 只接受 1 位前缀，
+ * 把 A6-EOE、P2-PXV 这类完全正常的注册号误判为格式错误。
+ *
+ * 两种写法分别约束：
+ *   · 带连字符：国籍标志 1~3 位 + 机身编号 1~5 位（RA-82046、RP-C9901、A4O-DB）；
+ *   · 不带连字符：整体 2~8 位（N12345、JA8088、HL7612）。
+ * 前置断言要求至少含一个字母，避免纯数字串（如 1234567）被当成注册号。
+ */
+const REGISTRATION_PATTERN = /^(?=[A-Z0-9-]*[A-Z])(?:[A-Z0-9]{1,3}-[A-Z0-9]{1,5}|[A-Z0-9]{2,8})$/
+
+/** 归一化输入：去空白、统一各种破折号为半角连字符、转大写 */
+function normalizeRegistration(input: unknown): string {
+  return String(input ?? '')
+    .trim()
+    .replace(/[\u2010-\u2015\uFF0D\uFE58\uFE63\u2212]/g, '-')
+    .replace(/\s+/g, '')
+    .toUpperCase()
+}
+
 export function apply(ctx: Context, config: Config) {
   // 日志函数
   const log = (message: string) => {
@@ -35,23 +59,24 @@ export function apply(ctx: Context, config: Config) {
     .alias('飞机图片')
     .example('aircraft B-2447')
     .option('en', '-en 使用英文输出')
-    .action(async ({ session, options }, registration) => {
+    .action(async ({ session, options }, registrationInput) => {
       if (!session) return '当前上下文无法发送飞机图片。'
       const english = session.platform === 'discord' || Boolean(options?.en)
       const labels = english ? { pending: 'Searching aircraft photos, please wait...', photographer: 'Photographer', details: 'Details', unknown: 'Unknown' } : { pending: '正在查询飞机图片，请稍候...', photographer: '摄影师', details: '详情', unknown: '未知' }
-      if (!registration) {
+      if (!registrationInput) {
         return '请输入飞机注册号，例如：aircraft B-2447'
       }
+
+      const registration = normalizeRegistration(registrationInput)
 
       if (isBlockedAircraftRegistration(registration)) {
         log(`注册号 ${registration} 匹配图片拦截规则，未请求或发送飞机图片`)
         return '该注册号的飞机图片不会输出。'
       }
 
-      // 验证注册号格式（基本验证）
-      const regPattern = /^[A-Za-z]-?[A-Za-z0-9]+$/
-      if (!regPattern.test(registration)) {
-        return '飞机注册号格式不正确，请使用标准格式（如：B-2447、N12345等）'
+      // 验证注册号格式（ICAO 国籍标志 1~3 位 + 可选连字符 + 机身编号）
+      if (!REGISTRATION_PATTERN.test(registration)) {
+        return '飞机注册号格式不正确，请使用标准格式（如：B-2447、A6-EOE、P2-PXV、N12345 等）'
       }
 
       log(`开始查询飞机注册号: ${registration}`)
